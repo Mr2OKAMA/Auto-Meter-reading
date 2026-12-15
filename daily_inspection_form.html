@@ -32,6 +32,10 @@
     .obsolete-field { background: #f3f4f6; border: 1px solid #d1d5db; border-radius: .5rem; padding: .75rem; opacity: .85; }
     .obsolete-field input[type="number"] { background: #e5e7eb; color: #6b7280; border-color: #d1d5db; cursor: not-allowed; }
     .obsolete-note { margin-top: .35rem; color: #6b7280; font-size: .75rem; }
+    .pattern-tab { padding: .65rem .5rem; border-radius: .5rem; border: 2px solid #e5e7eb; background: #f9fafb; color: #374151; font-weight: 600; font-size: .875rem; line-height: 1.25; }
+    .pattern-tab .pattern-tab-sub { display: block; font-size: .7rem; font-weight: 500; color: #6b7280; }
+    .pattern-tab.active { border-color: #3b82f6; background: #eff6ff; color: #1d4ed8; }
+    .pattern-tab.active .pattern-tab-sub { color: #2563eb; }
   </style>
 </head>
 <body class="bg-gray-50">
@@ -42,6 +46,12 @@
     </div>
 
     <div id="statusMessage" class="status-message status-info" style="display:none"></div>
+
+    <div class="bg-white rounded-lg shadow p-3 mb-6">
+      <h2 class="text-lg font-semibold text-gray-700 mb-2 px-1">点検パターン</h2>
+      <div id="patternTabs" role="tablist" aria-label="点検パターン" class="grid grid-cols-3 gap-2"></div>
+      <p id="patternDescription" class="text-xs text-gray-500 mt-2 px-1"></p>
+    </div>
 
     <div class="bg-white rounded-lg shadow p-4 mb-6">
       <h2 class="text-lg font-semibold text-gray-700 mb-3">前回のデータを読み込む</h2>
@@ -383,6 +393,48 @@
     const facilityByName = Object.fromEntries(facilities.map(facility => [facility.name, facility]));
     const DRAFT_STORAGE_KEY = 'auto_meter_reading_inspection_draft_v2';
     const LEGACY_DRAFT_STORAGE_KEYS = ['auto_meter_reading_inspection_draft_v1'];
+    const ACTIVE_PATTERN_STORAGE_KEY = 'auto_meter_reading_active_pattern';
+    const routeSplitIndex = facilities.findIndex(facility => facility.key === 'd_point');
+    const inspectionPatterns = [
+      {
+        key: 'all',
+        label: 'パターン1',
+        subLabel: '全施設',
+        description: 'パターン1：緑苑〜芥見の全施設を1人で点検します。',
+        exportName: 'パターン1（全施設）',
+        fileSuffix: '',
+        draftStorageKey: DRAFT_STORAGE_KEY,
+        legacyDraftStorageKeys: LEGACY_DRAFT_STORAGE_KEYS,
+        facilities
+      },
+      {
+        key: 'route_a',
+        label: 'パターン2-A',
+        subLabel: '緑苑〜中恵土',
+        description: 'パターン2（二手に分かれる点検）：緑苑〜中恵土の担当分です。',
+        exportName: 'パターン2-A（緑苑〜中恵土）',
+        fileSuffix: '_A',
+        draftStorageKey: `${DRAFT_STORAGE_KEY}_route_a`,
+        legacyDraftStorageKeys: [],
+        facilities: facilities.slice(0, routeSplitIndex)
+      },
+      {
+        key: 'route_b',
+        label: 'パターン2-B',
+        subLabel: 'Ｄ点〜芥見',
+        description: 'パターン2（二手に分かれる点検）：Ｄ点〜芥見の担当分です。',
+        exportName: 'パターン2-B（Ｄ点〜芥見）',
+        fileSuffix: '_B',
+        draftStorageKey: `${DRAFT_STORAGE_KEY}_route_b`,
+        legacyDraftStorageKeys: [],
+        facilities: facilities.slice(routeSplitIndex)
+      }
+    ];
+    const patternByKey = Object.fromEntries(inspectionPatterns.map(pattern => [pattern.key, pattern]));
+    let currentPattern = inspectionPatterns[0];
+    let activeFacilities = currentPattern.facilities;
+    let activeFacilityKeySet = new Set(activeFacilities.map(facility => facility.key));
+    let lastLoadedJson = null;
     let draftTimer;
 
     function localDateString(date = new Date()) {
@@ -471,7 +523,7 @@
 
     function renderFacilitySections() {
       const container = document.getElementById('facilitySections');
-      const sectionGroups = facilities.reduce((groups, facility) => {
+      const sectionGroups = activeFacilities.reduce((groups, facility) => {
         const lastGroup = groups[groups.length - 1];
         if (!lastGroup || lastGroup.title !== facility.sectionTitle) {
           groups.push({ title: facility.sectionTitle, facilities: [facility] });
@@ -484,7 +536,7 @@
       container.innerHTML = `
         <section class="space-y-4">
           <div class="px-1">
-            <h2 class="text-lg font-semibold text-gray-700 mb-1">🧾 施設一覧</h2>
+            <h2 class="text-lg font-semibold text-gray-700 mb-1">🧾 施設一覧（${escapeHtml(currentPattern.exportName)}）</h2>
             <p class="text-xs text-gray-500">JSON保存・前回値表示・一時保存に対応しています。</p>
           </div>
           <div class="space-y-5">
@@ -501,9 +553,10 @@
       `;
     }
 
-    function initializeForm() {
-      document.getElementById('inspectionDate').value = localDateString();
-      facilities.forEach(facility => {
+    function initializeForm(keepDate = false) {
+      const dateInput = document.getElementById('inspectionDate');
+      if (!keepDate || !dateInput.value) dateInput.value = localDateString();
+      activeFacilities.forEach(facility => {
         if (facility.hasTime) {
           document.getElementById(getTimeInputId(facility.key)).value = '';
         }
@@ -549,8 +602,9 @@
     function getDraftData() {
       return {
         savedAt: new Date().toISOString(),
+        '点検パターン': currentPattern.exportName,
         '点検日': document.getElementById('inspectionDate').value,
-        'データ一覧': facilities.map(facility => collectFacilityData(facility, true))
+        'データ一覧': activeFacilities.map(facility => collectFacilityData(facility, true))
       };
     }
 
@@ -569,8 +623,8 @@
 
     function saveDraft(showMessage = true) {
       try {
-        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(getDraftData()));
-        LEGACY_DRAFT_STORAGE_KEYS.forEach(key => localStorage.removeItem(key));
+        localStorage.setItem(currentPattern.draftStorageKey, JSON.stringify(getDraftData()));
+        currentPattern.legacyDraftStorageKeys.forEach(key => localStorage.removeItem(key));
         const savedAt = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
         document.getElementById('draftStatus').textContent = `一時保存済み（${savedAt}）`;
         if (showMessage) showStatus('入力内容を一時保存しました', 'success');
@@ -580,16 +634,16 @@
       }
     }
 
-    function readDraft() {
+    function readDraft(pattern = currentPattern) {
       try {
-        const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+        const raw = localStorage.getItem(pattern.draftStorageKey);
         if (raw) return JSON.parse(raw);
 
-        for (const legacyKey of LEGACY_DRAFT_STORAGE_KEYS) {
+        for (const legacyKey of pattern.legacyDraftStorageKeys) {
           const legacyRaw = localStorage.getItem(legacyKey);
           if (!legacyRaw) continue;
           const draft = JSON.parse(legacyRaw);
-          localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+          localStorage.setItem(pattern.draftStorageKey, JSON.stringify(draft));
           localStorage.removeItem(legacyKey);
           return draft;
         }
@@ -640,7 +694,7 @@
       if (Array.isArray(draft['データ一覧'])) {
         draft['データ一覧'].forEach(item => {
           const facility = getFacilityConfig(item);
-          if (!facility) return;
+          if (!facility || !activeFacilityKeySet.has(facility.key)) return;
 
           if (facility.hasTime) {
             document.getElementById(getTimeInputId(facility.key)).value = item['点検時間'] || '';
@@ -665,8 +719,8 @@
     }
 
     function clearDraft(showMessage = true) {
-      localStorage.removeItem(DRAFT_STORAGE_KEY);
-      LEGACY_DRAFT_STORAGE_KEYS.forEach(key => localStorage.removeItem(key));
+      localStorage.removeItem(currentPattern.draftStorageKey);
+      currentPattern.legacyDraftStorageKeys.forEach(key => localStorage.removeItem(key));
       document.getElementById('draftStatus').textContent = '';
       if (showMessage) showStatus('一時保存データを削除しました', 'success');
     }
@@ -694,7 +748,7 @@
     }
 
     function attachTimeInputHandlers() {
-      facilities.filter(facility => facility.hasTime).forEach(facility => {
+      activeFacilities.filter(facility => facility.hasTime).forEach(facility => {
         const timeInput = document.getElementById(getTimeInputId(facility.key));
         const actions = document.getElementById(getTimeActionsId(facility.key));
         const button = document.querySelector(`[data-time-id="${getTimeInputId(facility.key)}"]`);
@@ -711,10 +765,59 @@
     }
 
     function attachInputHandlers() {
-      document.querySelectorAll('#inspectionForm input').forEach(input => {
-        input.addEventListener('input', scheduleDraftSave);
-        input.addEventListener('change', scheduleDraftSave);
-      });
+      const form = document.getElementById('inspectionForm');
+      form.addEventListener('input', scheduleDraftSave);
+      form.addEventListener('change', scheduleDraftSave);
+    }
+
+    function renderPatternTabs() {
+      document.getElementById('patternTabs').innerHTML = inspectionPatterns.map(pattern => {
+        const isActive = pattern.key === currentPattern.key;
+        return `
+          <button type="button" role="tab" class="pattern-tab${isActive ? ' active' : ''}" data-pattern-key="${pattern.key}" aria-selected="${isActive}">
+            ${escapeHtml(pattern.label)}
+            <span class="pattern-tab-sub">${escapeHtml(pattern.subLabel)}</span>
+          </button>
+        `;
+      }).join('');
+      document.getElementById('patternDescription').textContent = currentPattern.description;
+    }
+
+    function updateDraftStatusLabel() {
+      const draft = readDraft();
+      const label = document.getElementById('draftStatus');
+      if (draft && hasDraftInput(draft)) {
+        const savedAt = draft.savedAt ? new Date(draft.savedAt).toLocaleString('ja-JP') : '日時不明';
+        label.textContent = `一時保存あり（${savedAt}）`;
+      } else {
+        label.textContent = '';
+      }
+    }
+
+    function applyPattern(patternKey) {
+      currentPattern = patternByKey[patternKey] || inspectionPatterns[0];
+      activeFacilities = currentPattern.facilities;
+      activeFacilityKeySet = new Set(activeFacilities.map(facility => facility.key));
+      try {
+        localStorage.setItem(ACTIVE_PATTERN_STORAGE_KEY, currentPattern.key);
+      } catch (error) {
+        console.error(error);
+      }
+      renderPatternTabs();
+      renderFacilitySections();
+      attachTimeInputHandlers();
+    }
+
+    function switchPattern(patternKey) {
+      if (patternKey === currentPattern.key || !patternByKey[patternKey]) return;
+      clearTimeout(draftTimer);
+      saveDraft(false);
+      applyPattern(patternKey);
+      initializeForm(true);
+      const restored = restoreDraft(false);
+      if (!restored) updateDraftStatusLabel();
+      if (lastLoadedJson) loadPreviousValues(lastLoadedJson);
+      showStatus(`${currentPattern.exportName}に切り替えました`, 'info');
     }
 
     function handleFile(file) {
@@ -722,8 +825,14 @@
       const reader = new FileReader();
       reader.onload = event => {
         try {
-          loadPreviousValues(JSON.parse(event.target.result));
-          showStatus('前回のデータを読み込みました', 'success');
+          const jsonData = JSON.parse(event.target.result);
+          const matchedCount = loadPreviousValues(jsonData);
+          lastLoadedJson = jsonData;
+          if (matchedCount === 0) {
+            showStatus('読み込みましたが、このタブの施設に一致するデータがありません', 'info');
+          } else {
+            showStatus('前回のデータを読み込みました', 'success');
+          }
         } catch (error) {
           console.error(error);
           showStatus('ファイルの読込に失敗しました。正しいJSON形式ですか？', 'error');
@@ -742,7 +851,7 @@
       const uniqueFacilityItems = new Map();
       jsonData['データ一覧'].forEach(item => {
         const facility = getFacilityConfig(item);
-        if (!facility) return;
+        if (!facility || !activeFacilityKeySet.has(facility.key)) return;
         if (!uniqueFacilityItems.has(facility.key)) {
           uniqueFacilityItems.set(facility.key, item);
         }
@@ -761,12 +870,15 @@
           setPreviousValue(getPrevValueId(facility.key, field.key), value, field.unit || '');
         });
       });
+
+      return uniqueFacilityItems.size;
     }
 
     function buildExportData() {
       return {
         '点検日': document.getElementById('inspectionDate').value,
-        'データ一覧': facilities.map(facility => collectFacilityData(facility, false))
+        '点検パターン': currentPattern.exportName,
+        'データ一覧': activeFacilities.map(facility => collectFacilityData(facility, false))
       };
     }
 
@@ -782,9 +894,19 @@
       URL.revokeObjectURL(url);
     }
 
-    renderFacilitySections();
-    attachTimeInputHandlers();
+    let initialPatternKey = inspectionPatterns[0].key;
+    try {
+      initialPatternKey = localStorage.getItem(ACTIVE_PATTERN_STORAGE_KEY) || initialPatternKey;
+    } catch (error) {
+      console.error(error);
+    }
+    applyPattern(initialPatternKey);
     attachInputHandlers();
+
+    document.getElementById('patternTabs').addEventListener('click', event => {
+      const tab = event.target.closest('[data-pattern-key]');
+      if (tab) switchPattern(tab.dataset.patternKey);
+    });
 
     document.getElementById('saveDraftButton').addEventListener('click', () => saveDraft(true));
     document.getElementById('restoreDraftButton').addEventListener('click', () => restoreDraft(true));
@@ -812,7 +934,7 @@
       if (!event.currentTarget.reportValidity()) return;
 
       const data = buildExportData();
-      const filename = `inspection_summary_${data['点検日'].replace(/-/g, '')}.json`;
+      const filename = `inspection_summary_${data['点検日'].replace(/-/g, '')}${currentPattern.fileSuffix}.json`;
       downloadJson(data, filename);
       clearDraft(false);
       showStatus(`✅ ${filename} をダウンロードしました。一時保存を削除しました`, 'success');
@@ -820,6 +942,7 @@
 
     document.getElementById('inspectionForm').addEventListener('reset', () => {
       setTimeout(() => {
+        lastLoadedJson = null;
         clearPreviousValues();
         document.querySelectorAll('.time-actions').forEach(element => element.classList.remove('visible'));
         clearDraft(false);
@@ -835,7 +958,7 @@
       const savedAt = existingDraft.savedAt ? new Date(existingDraft.savedAt).toLocaleString('ja-JP') : '日時不明';
       document.getElementById('draftStatus').textContent = `一時保存あり（${savedAt}）`;
       setTimeout(() => {
-        if (confirm(`一時保存データ（${savedAt}）を復元しますか？`)) restoreDraft(true);
+        if (confirm(`${currentPattern.exportName}の一時保存データ（${savedAt}）を復元しますか？`)) restoreDraft(true);
       }, 100);
     }
   </script>
